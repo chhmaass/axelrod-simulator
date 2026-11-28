@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "axelrod-spatial-simulator"
+version = "1.0.0"
+description = "Watch strategies compete for territory in an iterated Prisoner's Dilemma"
+readme = "README.md"
+requires-python = ">=3.10"
+license-files = ["THIRD_PARTY_LICENSE.txt"]
+
+[project.gui-scripts]
+axelrod-simulator = "axelrod_simulator.ui:main"
+
+[project.optional-dependencies]
+bundle = ["pyinstaller>=6,<7"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
