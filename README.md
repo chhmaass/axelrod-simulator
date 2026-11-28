@@ -74,6 +74,26 @@ adopt the strategy of a strictly better neighbor with the highest score.
 All cells update simultaneously. The run ends when no strategy change is
 possible or the generation limit is reached.
 
+## Strategies
+
+The table describes the rules as implemented in the simulator. `C` means
+cooperate and `D` means defect. Each match starts with a fresh history.
+
+| Strategy | Opening | What it does next | Randomness |
+| --- | --- | --- | --- |
+| Tit for Tat | C | Copies the opponent's previous move. | None |
+| Defect Only | D | Defects every round. | None |
+| Cooperate Only | C | Cooperates every round. | None |
+| Random | C or D | Chooses independently each round. | 50% C and 50% D |
+| Tideman & Chieruzzi | C | Punishes defections with increasingly long runs of D. It can reset its punishment state with two cooperative moves if it leads by at least 10 points, the opponent just cooperated, and the defection count passes its statistical threshold. Resets are at least 20 rounds apart. | None |
+| Nydegger | C | Copies the opponent in round 2. It does the same in round 3, except that it defects against an opening of D then C. From round 4 onward it uses a fixed lookup rule based on both players' moves in the previous three rounds. | None |
+| Grofman | C | Cooperates if both players made the same previous move. If their moves differed, it cooperates with probability 2/7. | 2/7 C and 5/7 D after mismatched moves |
+| Shubik | C | Cooperates except when punishing. If the opponent defected while Shubik cooperated, it starts a punishment of one D the first time, two the second time, and so on. | None |
+| Stein & Rapoport | C for four rounds | Copies the opponent's previous move by default. Every 15 rounds, it tests whether the opponent's move counts are compatible with a 50/50 split. If they are, it defects until the next test. | None |
+| Friedman / Grudger | C | Cooperates until the opponent defects once, then defects for the rest of the match. | None |
+
+For the exact rules, see [`strategies.py`](src/axelrod_simulator/strategies.py).
+
 ## Historical strategy choices
 
 The catalog uses first-tournament reconstructions as specified in the
