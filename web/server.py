@@ -26,6 +26,16 @@ def snapshot(run):
     }
 
 
+def read_settings(environ):
+    size = int(environ.get("CONTENT_LENGTH") or 0)
+    if not 1 <= size <= 4096:
+        raise ValueError("Invalid settings payload.")
+    data = json.loads(environ["wsgi.input"].read(size))
+    if not isinstance(data, dict):
+        raise ValueError("Settings must be an object.")
+    return data
+
+
 def route(environ):
     path, method = environ["PATH_INFO"], environ["REQUEST_METHOD"]
     if method == "GET" and path == "/":
@@ -35,13 +45,7 @@ def route(environ):
     if method == "GET" and path == "/api/options":
         return respond(OPTIONS)
     if method == "POST" and path == "/api/runs":
-        size = int(environ.get("CONTENT_LENGTH") or 0)
-        if not 1 <= size <= 4096:
-            raise ValueError("Invalid settings payload.")
-        data = json.loads(environ["wsgi.input"].read(size))
-        if not isinstance(data, dict):
-            raise ValueError("Settings must be an object.")
-        config = Config(**data)
+        config = Config(**read_settings(environ))
         if config.rounds > 500 or config.limit > 1000:
             raise ValueError("The web version supports up to 500 rounds and 1,000 generations.")
         tournament = Tournament(config)
@@ -58,8 +62,14 @@ def route(environ):
         run = RUNS.get(key)
         if run is None:
             return respond({"error": "This run expired. Apply settings to start it again."}, "404 Not Found")
+        generation = read_settings(environ).get("generation")
+        if type(generation) is not int or generation < 0:
+            raise ValueError("Invalid generation number.")
+        if generation not in (run.number, run.number - 1):
+            return respond({"error": "This run is out of sync. Apply settings to restart it."}, "409 Conflict")
         RUNS.move_to_end(key)
-        run.step()
+        if generation == run.number:
+            run.step()
         return respond(snapshot(run))
     return respond({"error": "Page not found."}, "404 Not Found")
 
