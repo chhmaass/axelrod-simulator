@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Axelrod Spatial Cooperation Simulator</title>
+<style>
+*{box-sizing:border-box}body{font:16px system-ui,sans-serif;background:#f2f5f9;color:#142741;margin:0}
+main{max-width:1250px;margin:auto;padding:28px}h1{margin:0 0 24px;font-size:clamp(1.6rem,4vw,2.4rem)}
+.shell{display:grid;grid-template-columns:290px 1fr;gap:20px;align-items:start}section,form{background:white;border:1px solid #dbe4ee;border-radius:14px;padding:18px;min-width:0}
+h2{margin:0 0 12px;font-size:1.14rem}label{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:9px 0;font-size:.87rem}
+input,select,button{font:inherit;border:1px solid #aabacf;border-radius:6px;padding:6px;background:white;color:inherit}input[type=number]{width:82px}select{max-width:146px}button{cursor:pointer;padding:7px 12px}button:disabled{opacity:.5;cursor:default}
+.primary{background:#2457ad;color:white;border-color:#2457ad}.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.actions label{margin-left:auto}
+canvas{display:block;width:100%;background:#e9eff7;border-radius:5px}#board{height:clamp(220px,46vw,550px);cursor:crosshair}#chart{height:130px;margin-top:12px}
+#legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:10px 0;font-size:.82rem}i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}
+#status,#detail{font-size:.9rem;min-height:1.4em}.error{color:#a02636}[hidden]{display:none!important}
+@media(max-width:790px){main{padding:14px}.shell{grid-template-columns:1fr}.actions label{margin-left:0}}
+</style>
+<main><h1>Axelrod Spatial Cooperation Simulator</h1><div class="shell">
+<form id="settings"><h2>Run settings</h2>
+<label>Experiment <select id="mode"><option>Invasion</option><option>Equal-share tournament</option></select></label>
+<div id="invasion"><label>Challenger <select id="challenger"></select></label><label>Layout <select id="layout"></select></label>
+<label>Challenger cells <input id="challenger_count" type="number" min="1" max="4999" value="9" required></label></div>
+<div id="strategies" hidden></div>
+<div id="numbers"></div><button class="primary" type="submit">Apply settings / restart</button>
+</form>
+<section><div class="actions"><button id="start" class="primary">Start</button><button id="pause">Pause</button><button id="step">Next generation</button><label>Delay <input id="delay" type="range" min="80" max="1500" value="350" aria-label="Delay in milliseconds"></label></div>
+<p id="status" role="status">Loading settings…</p><canvas id="board" aria-label="Territory map"></canvas><div id="legend"></div>
+<p id="detail">Select a cell to inspect its neighborhood.</p><h2>Territory share by generation</h2><canvas id="chart" aria-label="Territory share chart"></canvas>
+</section></div></main>
+<script>
+const el = id => document.getElementById(id);
+const inputs = [
+ ['rows','Rows',14,3,100,1],['columns','Columns',20,3,100,1],
+ ['rounds','Rounds per match',150,1,500,1],['discount','Shadow of the future (w)',1,0,1,'any'],
+ ['adoption','Adoption probability (p)',1,0,1,'any'],['seed','Random seed',42,-2147483648,2147483647,1],
+ ['limit','Generation limit',100,1,1000,1]
+];
+for(const [id,label,value,min,max,step] of inputs) {
+ const wrapper=document.createElement('label');
+ wrapper.textContent=label;
+ const input=document.createElement('input');
+ Object.assign(input,{id,type:'number',value,min,max,step,required:true});
+ wrapper.append(input);el('numbers').append(wrapper);
+}
+const palette=['#2863cc','#bd3c59','#29805b','#777289','#996019','#7d45ad','#187c8c','#ab491f','#53621d','#384965'];
+let config, state, runId, colors, history=[], playing=false, busy=false, timer, selected;
+async function request(path, data) {
+ const response=await fetch(path,data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+ const payload=await response.json();
+ if(!response.ok) throw Error(payload.error||'Request failed.');
+ return payload;
+}
+function controls(){
+ el('start').disabled=busy||playing||!state||!!state.reason;
+ el('step').disabled=el('start').disabled;
+ el('pause').disabled=!playing;
+ el('settings').querySelector('button').disabled=busy;
+}
+function toggleMode(){
+ const invasion=el('mode').value==='Invasion';
+ el('invasion').hidden=!invasion;el('challenger_count').disabled=!invasion;
+ el('strategies').hidden=invasion;
+}
+function showError(error){el('status').classList.add('error');el('status').textContent=error.message;}
+function surface(id){
+ const canvas=el(id), rect=canvas.getBoundingClientRect(), ratio=devicePixelRatio||1;
+ canvas.width=Math.round(rect.width*ratio);canvas.height=Math.round(rect.height*ratio);
+ const ctx=canvas.getContext('2d');ctx.scale(ratio,ratio);return [ctx,rect.width,rect.height];
+}
+function draw(){
+ if(!state)return;
+ const [ctx,width,height]=surface('board'), dx=width/config.columns,dy=height/config.rows;
+ state.grid.forEach((name,i)=>{
+  const x=(i%config.columns)*dx,y=Math.floor(i/config.columns)*dy;
+  ctx.fillStyle=colors[name];ctx.fillRect(x,y,Math.ceil(dx),Math.ceil(dy));
+  if(state.prior[i]!==name&&config.challenger){ctx.strokeStyle=name===config.challenger?'white':'#ffbd79';ctx.strokeRect(x+.5,y+.5,dx-1,dy-1);}
+  if(i===selected){ctx.strokeStyle='#17263e';ctx.lineWidth=2;ctx.strokeRect(x+1,y+1,dx-2,dy-2);ctx.lineWidth=1;}
+ });
+ const [chart,w,h]=surface('chart'), y=v=>8+(1-v)*(h-27), x=i=>40+i*(w-52)/Math.max(1,history.length-1);
+ chart.font='12px system-ui';
+ for(const v of [0,.5,1]){chart.fillStyle='#344766';chart.fillText(v*100+'%',4,y(v)+4);chart.strokeStyle='#cfdaea';chart.beginPath();chart.moveTo(40,y(v));chart.lineTo(w-12,y(v));chart.stroke();}
+ chart.fillText('0',40,h-3);if(state.number)chart.fillText(String(state.number),w-35,h-3);
+ for(const name of config.strategies){
+  chart.strokeStyle=colors[name];chart.lineWidth=2;chart.beginPath();
+  history.forEach((counts,i)=>chart[i?'lineTo':'moveTo'](x(i),y((counts[name]||0)/state.grid.length)));
+  chart.stroke();
+ }
+}
+function inspect(){
+ const detail=el('detail');
+ if(selected===undefined||!state){detail.textContent='Select a cell to inspect its neighborhood.';return;}
+ const {rows,columns}=config,r=Math.floor(selected/columns),c=selected%columns;
+ const ns=[((r+rows-1)%rows)*columns+c,r*columns+(c+1)%columns,((r+1)%rows)*columns+c,r*columns+(c+columns-1)%columns];
+ const describe=i=>state.prior[i]+' '+state.scores[i].toFixed(2);
+ const source=state.sources?.[selected];
+ let reason='Starting score';
+ if(state.sources)reason=state.deferred.includes(selected)?'Adoption draw deferred the switch':
+  source==null?'No higher-scoring neighbor':state.prior[selected]!==state.grid[selected]?
+  'Adopted '+state.grid[selected]+' from a neighbor scoring '+state.scores[source].toFixed(2):
+  'Best neighbor uses the same strategy';
+ detail.textContent='Cell '+(r+1)+', '+(c+1)+' · '+describe(selected)+' · '+reason+' · Neighbors: '+ns.map(describe).join(' | ');
+}
+function render(){
+ el('status').classList.remove('error');
+ let status='Generation '+state.number+' / '+config.limit+' · '+state.changed+' cells changed';
+ if(state.reason)status+=' · '+state.reason;else if(playing)status+=' · Playing';
+ if(config.challenger){
+  const count=state.counts[config.challenger]||0,initial=config.challenger_count;
+  status+=' · '+config.challenger+': '+count+' cells (started with '+initial+')';
+  if(state.reason)status+=' · '+(count===0?'Extinction':count>initial?'Expansion':count<initial?'Survival with losses':'Survival at starting count');
+ }
+ el('status').textContent=status;
+ const legend=el('legend');legend.replaceChildren();
+ for(const name of config.strategies){
+  const span=document.createElement('span'),swatch=document.createElement('i');swatch.style.background=colors[name];
+  span.append(swatch,name+' '+((state.counts[name]||0)/state.grid.length*100).toFixed(1)+'%');legend.append(span);
+ }
+ draw();inspect();controls();
+}
+async function step(){
+ if(busy||!state||state.reason)return;
+ busy=true;controls();
+ try{const next=await request('/api/runs/'+runId,{});if(next.number!==state.number)history.push(next.counts);
+  state=next;if(state.reason)playing=false;render();
+ }catch(error){playing=false;showError(error);}
+ finally{busy=false;controls();}
+ if(playing)timer=setTimeout(step,Number(el('delay').value));
+}
+el('start').onclick=()=>{playing=true;step();};
+el('pause').onclick=()=>{playing=false;clearTimeout(timer);if(state)render();};
+el('step').onclick=step;
+el('mode').onchange=toggleMode;
+el('board').onclick=event=>{if(!state)return;const rect=el('board').getBoundingClientRect();
+ selected=Math.floor((event.clientY-rect.top)/rect.height*config.rows)*config.columns+
+ Math.floor((event.clientX-rect.left)/rect.width*config.columns);
+ if(selected<0||selected>=state.grid.length)selected=undefined;draw();inspect();
+};
+window.addEventListener('resize',draw);
+el('settings').onsubmit=async event=>{
+ event.preventDefault();if(busy)return;playing=false;clearTimeout(timer);busy=true;controls();
+ const settings=Object.fromEntries(inputs.map(([id])=>[id,Number(el(id).value)]));
+ if(el('mode').value==='Invasion'){
+  Object.assign(settings,{challenger:el('challenger').value,challenger_count:Number(el('challenger_count').value),layout:el('layout').value});
+ }else settings.strategies=[...el('strategies').querySelectorAll('input:checked')].map(node=>node.value);
+ try{const fresh=await request('/api/runs',settings);runId=fresh.id;state=fresh;
+  config={...settings,strategies:settings.challenger?[settings.challenger,'Defect Only']:settings.strategies};
+  history=[state.counts];selected=undefined;render();
+ }catch(error){showError(error);}finally{busy=false;controls();}
+};
+controls();
+(async()=>{try{
+ const options=await request('/api/options');colors=Object.fromEntries(options.strategies.map((name,i)=>[name,palette[i]]));
+ for(const name of options.strategies){
+  if(name!==options.defector)el('challenger').add(new Option(name));
+  const label=document.createElement('label'),check=document.createElement('input');
+  Object.assign(check,{type:'checkbox',checked:true,value:name});label.append(name,check);el('strategies').append(label);
+ }
+ for(const layout of options.layouts)el('layout').add(new Option(layout));
+ el('layout').value='Mixed clusters';el('settings').requestSubmit();
+}catch(error){showError(error);}})();
+</script></html>
