@@ -63,7 +63,7 @@ function controls(){
  el('start').disabled=busy||playing||!state||!!state.reason;
  el('step').disabled=el('start').disabled;
  el('pause').disabled=!playing;
- el('settings').querySelector('button').disabled=busy;
+ el('settings').querySelector('button').disabled=playing||busy;
 }
 function toggleMode(){
  const invasion=el('mode').value==='Invasion';
